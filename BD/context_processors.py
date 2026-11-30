@@ -9,4 +9,11 @@ def estados_modulos(request):
     configurados = ConfiguracionCartera.objects.filter(pk=1).values_list(
         'estados_visualizacion', flat=True,
     ).first()
-    return {'estados_visualizacion': normalizar_estados(configurados)}
+    usuario = request.user
+    return {
+        'estados_visualizacion': normalizar_estados(configurados),
+        'usuario_es_guardia': (
+            usuario.is_authenticated
+            and usuario.groups.filter(name__iexact='Guardia').exists()
+        ),
+    }

@@ -745,6 +745,8 @@ def domicilio_ingreso_view(request, domicilio_id=None):
 # Calcula qué ingresos de domiciliarios superan el tiempo configurado y muestra sus alertas.
 @login_required(login_url='/login/')
 def domicilios_demorados_view(request):
+	if not es_guardia(request.user):
+		return HttpResponseForbidden('Solo el guardia puede consultar los domiciliarios demorados.')
 	configuracion = ConfiguracionCartera.objects.get(pk=1)
 	limite = timezone.now() - timedelta(minutes=configuracion.tiempo_domiciliario_minutos)
 	procesos = Proceso.objects.filter(

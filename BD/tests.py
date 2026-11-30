@@ -2659,6 +2659,8 @@ class MoraCarteraTests(TestCase):
         configuracion.save(update_fields=('tiempo_domiciliario_minutos',))
         administrador = User.objects.create_user(username='admin-tiempo-domicilio', password='clave', is_staff=True)
         guardia_usuario = User.objects.create_user(username='guardia-tiempo-domicilio', password='clave')
+        grupo_guardia, _ = Group.objects.get_or_create(name='Guardia')
+        guardia_usuario.groups.add(grupo_guardia)
         guardia = Guardia.objects.create(
             cedula=987650,
             nombre='Laura',
@@ -2694,7 +2696,7 @@ class MoraCarteraTests(TestCase):
             id_casa=casa,
             id_domicilio=domicilio,
         )
-        self.client.force_login(administrador)
+        self.client.force_login(guardia_usuario)
 
         response = self.client.get(reverse('domicilios_demorados'))
 
@@ -2710,6 +2712,7 @@ class MoraCarteraTests(TestCase):
 
         pantalla_domicilios = self.client.get(reverse('registrar_domicilio'))
         self.assertEqual(pantalla_domicilios.status_code, 200)
+        self.assertContains(pantalla_domicilios, 'id="alertaDomiciliarioGlobal"')
         self.assertContains(pantalla_domicilios, 'data-floating-help')
         self.assertNotContains(pantalla_domicilios, 'Manual técnico')
         self.assertContains(pantalla_domicilios, 'core/sounds/alarma.')
@@ -2724,6 +2727,36 @@ class MoraCarteraTests(TestCase):
         self.assertEqual(dentro_del_limite.estado, 'ENTREGADO')
         self.assertGreater(dentro_del_limite.tiempo_restante, 0)
         self.assertLessEqual(dentro_del_limite.tiempo_restante, 60)
+
+        grupo_propietario, _ = Group.objects.get_or_create(name='Propietario')
+        propietario_usuario = User.objects.create_user(username='propietario-sin-alertas', password='clave')
+        propietario_usuario.groups.add(grupo_propietario)
+        propietario = Propietario.objects.create(
+            cedula=987651,
+            nombre='Maria',
+            apellido='Rojas',
+            telefono='3001234501',
+            correo='maria@example.com',
+            rol='Propietario',
+            usuario=propietario_usuario,
+        )
+        Casa.objects.create(
+            numero_casa=991,
+            cantidad_personas=2,
+            cantidad_residentes=1,
+            estado='Ocupada',
+            id_propietario=propietario,
+        )
+        self.client.force_login(propietario_usuario)
+
+        pantalla_propietario = self.client.get(reverse('registrar_pago'))
+        self.assertEqual(pantalla_propietario.status_code, 200)
+        self.assertNotContains(pantalla_propietario, 'id="alertaDomiciliarioGlobal"')
+        self.assertNotContains(pantalla_propietario, 'id="alarmaDomiciliario"')
+        self.assertEqual(self.client.get(reverse('domicilios_demorados')).status_code, 403)
+
+        self.client.force_login(administrador)
+        self.assertEqual(self.client.get(reverse('domicilios_demorados')).status_code, 403)
 
 
 # Agrupa pruebas automatizadas relacionadas con copias seguridad pruebas.
