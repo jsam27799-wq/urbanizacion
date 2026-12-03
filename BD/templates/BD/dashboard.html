@@ -55,6 +55,25 @@
         .movimientos-table td { line-height: 1.35; }
         .movimientos-table .badge { font-size: .7rem; white-space: normal; }
         .movimientos-table .fecha-movimiento { white-space: nowrap; }
+        .dashboard-activity-chart { overflow: hidden; border: 0; border-radius: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .06); }
+        .dashboard-activity-chart__legend { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; }
+        .dashboard-activity-chart__legend-item { display: inline-flex; align-items: center; gap: .45rem; color: #52635f; font-size: .8rem; font-weight: 600; }
+        .dashboard-activity-chart__swatch { width: .7rem; height: .7rem; border-radius: 50%; }
+        .dashboard-activity-chart__swatch--visitor,
+        .dashboard-activity-chart__bar--visitor { background: #198754; }
+        .dashboard-activity-chart__swatch--package,
+        .dashboard-activity-chart__bar--package { background: #0dcaf0; }
+        .dashboard-activity-chart__swatch--domicile,
+        .dashboard-activity-chart__bar--domicile { background: #f0ad00; }
+        .dashboard-activity-chart__rows { display: grid; gap: .8rem; margin-top: 1.25rem; }
+        .dashboard-activity-chart__row { display: grid; grid-template-columns: 58px minmax(0, 1fr) 108px; align-items: center; gap: .75rem; }
+        .dashboard-activity-chart__day { color: #52635f; font-size: .78rem; font-weight: 700; }
+        .dashboard-activity-chart__track { display: flex; height: 16px; overflow: hidden; border-radius: 999px; background: #edf2f0; }
+        .dashboard-activity-chart__bar { height: 100%; transition: width .25s ease; }
+        .dashboard-activity-chart__counts { display: flex; justify-content: flex-end; gap: .55rem; font-size: .72rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .dashboard-activity-chart__count--visitor { color: #198754; }
+        .dashboard-activity-chart__count--package { color: #087990; }
+        .dashboard-activity-chart__count--domicile { color: #946c00; }
         @media (max-width: 767.98px) {
             .main-content .dashboard-page-heading { align-items: stretch; flex-direction: column; gap: .55rem; }
             .main-content .dashboard-page-heading .page-heading-actions { width: 100%; }
@@ -75,6 +94,8 @@
             .dashboard-movement-tools form button { grid-column: 2; grid-row: 1 / span 2; padding: .2rem .5rem; }
             .dashboard-movement-tools > a { flex: 0 0 auto; align-self: stretch; padding: .3rem .45rem; font-size: .7rem; }
             .dashboard-table-wrap { max-height: min(62vh, 520px); overflow: auto; -webkit-overflow-scrolling: touch; }
+            .dashboard-activity-chart__row { grid-template-columns: 44px minmax(0, 1fr) 88px; gap: .45rem; }
+            .dashboard-activity-chart__counts { gap: .35rem; font-size: .68rem; }
             .movimientos-table { display: block; width: 100%; min-width: 0; font-size: .78rem; }
             .movimientos-table thead { display: none; }
             .movimientos-table tbody { display: grid; gap: .5rem; padding: .5rem; }
@@ -127,6 +148,9 @@
             .movimientos-table tbody td:nth-child(6)::after { content: ''; }
             .movimientos-table tbody td:nth-child(8) .action-button { width: 30px; height: 30px; }
             .dashboard-movements-header h5 { font-size: .86rem; }
+            .dashboard-activity-chart__row { grid-template-columns: 38px minmax(0, 1fr) 76px; gap: .35rem; }
+            .dashboard-activity-chart__day { font-size: .68rem; }
+            .dashboard-activity-chart__counts { gap: .25rem; font-size: .62rem; }
         }
 </style>
 {% endblock %}
@@ -217,6 +241,7 @@
             {% endif %}
         </div>
 
+        {% if es_administrador %}
         <!-- TABLA DE ÚLTIMOS PROCESOS / MOVIMIENTOS -->
         <div class="row">
             <div class="col-12">
@@ -313,4 +338,37 @@
             </div>
         </div>
         {% endfor %}
+        {% else %}
+        <section class="card dashboard-activity-chart" aria-labelledby="actividadIngresosTitulo">
+            <div class="card-header bg-white border-0 pt-3 px-3 px-md-4">
+                <h2 class="h5 mb-1 fw-bold text-secondary" id="actividadIngresosTitulo"><i class="fa-solid fa-chart-column me-2 text-success"></i>Actividad de ingresos</h2>
+                <p class="small text-muted mb-0">Registros de visitantes, paquetes y domicilios de los últimos 7 días.</p>
+            </div>
+            <div class="card-body px-3 px-md-4 pt-3">
+                <div class="dashboard-activity-chart__legend" aria-label="Leyenda del gráfico">
+                    <span class="dashboard-activity-chart__legend-item"><span class="dashboard-activity-chart__swatch dashboard-activity-chart__swatch--visitor"></span>Visitantes</span>
+                    <span class="dashboard-activity-chart__legend-item"><span class="dashboard-activity-chart__swatch dashboard-activity-chart__swatch--package"></span>Paquetes</span>
+                    <span class="dashboard-activity-chart__legend-item"><span class="dashboard-activity-chart__swatch dashboard-activity-chart__swatch--domicile"></span>Domicilios</span>
+                </div>
+                <div class="dashboard-activity-chart__rows">
+                    {% for dia in grafica_ingresos %}
+                    <div class="dashboard-activity-chart__row">
+                        <span class="dashboard-activity-chart__day">{{ dia.etiqueta }}</span>
+                        <div class="dashboard-activity-chart__track" role="img" aria-label="{{ dia.etiqueta }}: {{ dia.visitantes }} visitantes, {{ dia.paquetes }} paquetes y {{ dia.domicilios }} domicilios">
+                            <span class="dashboard-activity-chart__bar dashboard-activity-chart__bar--visitor" style="width: {{ dia.visitantes_pct }}%"></span>
+                            <span class="dashboard-activity-chart__bar dashboard-activity-chart__bar--package" style="width: {{ dia.paquetes_pct }}%"></span>
+                            <span class="dashboard-activity-chart__bar dashboard-activity-chart__bar--domicile" style="width: {{ dia.domicilios_pct }}%"></span>
+                        </div>
+                        <span class="dashboard-activity-chart__counts" aria-hidden="true">
+                            <span class="dashboard-activity-chart__count--visitor">{{ dia.visitantes }}</span>
+                            <span class="dashboard-activity-chart__count--package">{{ dia.paquetes }}</span>
+                            <span class="dashboard-activity-chart__count--domicile">{{ dia.domicilios }}</span>
+                        </span>
+                    </div>
+                    {% endfor %}
+                </div>
+                <p class="small text-muted mt-3 mb-0">Los valores se muestran en el orden de la leyenda.</p>
+            </div>
+        </section>
+        {% endif %}
 {% endblock %}

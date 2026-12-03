@@ -15,7 +15,7 @@ from django.utils.http import urlsafe_base64_encode
 from core.forms import PerfilForm
 from core.models import PerfilUsuario
 from BD.views import asignar_grupo_por_rol
-from BD.models import Novedad, RegistroBitacora, Resena
+from BD.models import Casa, Guardia, Novedad, Proceso, RegistroBitacora, Resena
 from core.manual_content import MANUAL_MODULES
 
 
@@ -674,6 +674,41 @@ class DashboardBitacoraTests(TestCase):
         self.assertContains(historial, 'Carlos Perez')
         self.assertContains(historial, 'Corte zona común')
         self.assertContains(historial, 'Laura')
+
+    def test_guardia_ve_grafica_en_dashboard_y_no_puede_abrir_historial(self):
+        usuario = get_user_model().objects.create_user(username='guardia-dashboard')
+        grupo_guardia, _ = Group.objects.get_or_create(name='Guardia')
+        usuario.groups.add(grupo_guardia)
+        casa = Casa.objects.create(numero_casa=990, cantidad_personas=1, estado='Activa')
+        guardia = Guardia.objects.create(cedula=990001, nombre='Ana', apellido='Rios')
+        for tipo in ('Visitante', 'Paquete', 'Domicilio'):
+            Proceso.objects.create(
+                tipo=tipo,
+                nombre='Registro de prueba',
+                fecha=timezone.now(),
+                id_guardia=guardia,
+                id_casa=casa,
+            )
+        self.client.force_login(usuario)
+
+        dashboard = self.client.get(reverse('dashboard'))
+
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertContains(dashboard, 'Actividad de ingresos')
+        self.assertNotContains(dashboard, 'Últimos movimientos')
+        self.assertNotContains(dashboard, 'Registro de prueba')
+        self.assertContains(dashboard, 'INGRESOS HOY')
+        self.assertContains(dashboard, 'PAQUETES PORTERIA')
+        self.assertContains(dashboard, 'DOMICILIARIOS HOY')
+        actividad_hoy = dashboard.context['grafica_ingresos'][-1]
+        self.assertEqual(
+            (actividad_hoy['visitantes'], actividad_hoy['paquetes'], actividad_hoy['domicilios']),
+            (1, 1, 1),
+        )
+
+        historial = self.client.get(reverse('movimientos'))
+        self.assertEqual(historial.status_code, 302)
+        self.assertEqual(historial.url, '/login/?next=/movimientos/')
 
     # Verifica el comportamiento de filtro de modulo en panel filtra la bitácora y sus condiciones relevantes.
     def test_filtro_de_modulo_en_dashboard_filtra_la_bitacora(self):

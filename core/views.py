@@ -5,15 +5,16 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login as auth_login, logout
 from django.contrib.auth.views import PasswordResetView
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.db.models import Case, DateTimeField, F, IntegerField, Sum, Value, When
+from django.db.models import Case, Count, DateTimeField, F, IntegerField, Sum, Value, When
+from django.db.models.functions import TruncDate
 from django.utils.timezone import make_aware
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from BD.forms import ResenaForm
 from BD.models import Casa, Guardia, Notas, Novedad, Proceso, Paquete, Pago, Propietario, Resena, RegistroBitacora
@@ -401,14 +402,14 @@ def filtrar_movimientos(movimientos, request):
     return movimientos, casa, tipo
 
 #ADMINISTRADOR
-# Calcula indicadores del panel y limita los movimientos visibles según el rol del usuario.
+# Calcula los indicadores del panel y reserva el historial de movimientos para administradores.
 @login_required(login_url='/login/')
 def dashboard_view(request):
     # Total de casas registradas
     total_casas = Casa.objects.count()
 
     # Movimientos / Procesos registrados el día de hoy
-    hoy = timezone.now().date()
+    hoy = timezone.localdate()
     ingresos_hoy = Proceso.objects.filter(fecha__date=hoy).count()
 
     # Paquetes registrados en el sistema (puedes ajustar el filtro si manejas un estado "Entregado")
@@ -421,11 +422,55 @@ def dashboard_view(request):
         fecha__month=hoy.month,
     ).aggregate(total=Sum('valor'))['total'] or 0.00
 
-    movimientos = obtener_movimientos()
-    if not es_administrador(request.user):
-        movimientos = [movimiento for movimiento in movimientos if movimiento.tipo != 'Pago']
-    movimientos, casa_filtro, tipo_filtro = filtrar_movimientos(movimientos, request)
-    ultimos_procesos = movimientos[:10]
+    administrador = es_administrador(request.user)
+    ultimos_procesos = []
+    grafica_ingresos = []
+    casa_filtro = ''
+    tipo_filtro = ''
+
+    if administrador:
+        movimientos = obtener_movimientos()
+        movimientos, casa_filtro, tipo_filtro = filtrar_movimientos(movimientos, request)
+        ultimos_procesos = movimientos[:10]
+    else:
+        fecha_inicio = hoy - timedelta(days=6)
+        tipos_grafica = ('Visitante', 'Paquete', 'Domicilio')
+        conteos_por_dia = {
+            fecha: {tipo: 0 for tipo in tipos_grafica}
+            for fecha in (fecha_inicio + timedelta(days=desplazamiento) for desplazamiento in range(7))
+        }
+        registros_por_dia = (
+            Proceso.objects
+            .filter(
+                fecha__date__gte=fecha_inicio,
+                fecha__date__lte=hoy,
+                tipo__in=tipos_grafica,
+            )
+            .annotate(dia=TruncDate('fecha', tzinfo=timezone.get_current_timezone()))
+            .values('dia', 'tipo')
+            .annotate(total=Count('pk'))
+        )
+        for registro in registros_por_dia:
+            conteos_por_dia[registro['dia']][registro['tipo']] = registro['total']
+
+        maximo_diario = max(
+            (sum(conteos.values()) for conteos in conteos_por_dia.values()),
+            default=0,
+        )
+        dias_semana = ('Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom')
+        for fecha, conteos in conteos_por_dia.items():
+            total = sum(conteos.values())
+            escala = maximo_diario or 1
+            grafica_ingresos.append({
+                'etiqueta': 'Hoy' if fecha == hoy else f'{dias_semana[fecha.weekday()]} {fecha.day}',
+                'visitantes': conteos['Visitante'],
+                'paquetes': conteos['Paquete'],
+                'domicilios': conteos['Domicilio'],
+                'visitantes_pct': round(conteos['Visitante'] * 100 / escala),
+                'paquetes_pct': round(conteos['Paquete'] * 100 / escala),
+                'domicilios_pct': round(conteos['Domicilio'] * 100 / escala),
+                'total': total,
+            })
 
     context = {
         'total_casas': total_casas,
@@ -438,8 +483,9 @@ def dashboard_view(request):
         'casa_filtro': casa_filtro,
         'tipo_filtro': tipo_filtro,
         'tipos_movimiento': TIPOS_MOVIMIENTO,
+        'grafica_ingresos': grafica_ingresos,
         'active_nav': 'dashboard',
-        'es_administrador': es_administrador(request.user),
+        'es_administrador': administrador,
     }
 
     return render(request, 'BD/dashboard.html', context)
@@ -449,12 +495,11 @@ def dashboard_view_guardia(request):
     return redirect('dashboard')
 
 
-# Filtra el historial unificado por fechas, día, mes, año, casa y tipo antes de renderizarlo.
+# Restringe el historial a administradores y filtra por fechas, casa y tipo antes de renderizarlo.
 @login_required(login_url='/login/')
+@user_passes_test(es_administrador, login_url='/login/')
 def movimientos_view(request):
     procesos = obtener_movimientos()
-    if not es_administrador(request.user):
-        procesos = [movimiento for movimiento in procesos if movimiento.tipo != 'Pago']
     filtros = {
         'desde': request.GET.get('desde', ''),
         'hasta': request.GET.get('hasta', ''),
