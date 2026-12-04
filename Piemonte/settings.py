@@ -54,14 +54,14 @@ ALLOWED_HOSTS = [
     '127.0.0.1',
     'localhost',
     'testserver',
-    'sixth-treo-vic-syracuse.trycloudflare.com',
+    'dictionary-dome-tunnel-indication.trycloudflare.com',
     #APARTADO TIENE QUE SER IGUAL AL DE ABAJO DE CSRF TRUSTED ORIGINS DEL HTTPS ARE DEBIAN AL EJECUTAR EL CLOUDFLARE
     #SIN HTTPS NO FUNCIONA, SI SE PONE HTTP NO FUNCIONA EL LOGIN, SI SE PONE HTTPS SI FUNCIONA EL LOGIN
-    'sixth-treo-vic-syracuse.trycloudflare.com',
+    'dictionary-dome-tunnel-indication.trycloudflare.com',
 ]
 
 CSRF_TRUSTED_ORIGINS = [
-    'https://sixth-treo-vic-syracuse.trycloudflare.com',
+    'https://dictionary-dome-tunnel-indication.trycloudflare.com',
 ]
 
 PUBLIC_HOSTNAME = os.environ.get('PIEMONTE_PUBLIC_HOSTNAME', '').strip()
@@ -101,6 +101,7 @@ EMAIL_HOST = os.environ.get('PIEMONTE_EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = int(os.environ.get('PIEMONTE_EMAIL_PORT', '587'))
 EMAIL_USE_TLS = os.environ.get('PIEMONTE_EMAIL_USE_TLS', 'true').lower() in {'1', 'true', 'yes', 'on'}
 EMAIL_USE_SSL = os.environ.get('PIEMONTE_EMAIL_USE_SSL', 'false').lower() in {'1', 'true', 'yes', 'on'}
+EMAIL_TIMEOUT = int(os.environ.get('PIEMONTE_EMAIL_TIMEOUT', '10'))
 DEFAULT_FROM_EMAIL = os.environ.get('PIEMONTE_DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'no-reply@piemonte.local')
 
 
