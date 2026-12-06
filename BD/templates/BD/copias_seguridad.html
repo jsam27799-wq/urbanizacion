@@ -52,14 +52,18 @@
 {# Genera una sección repetida para cada elemento de «error in form.automaticas_activas.errors». #}                        {% for error in form.automaticas_activas.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
                     </div>
                     <div class="col-12">
-                        <label class="form-label" for="{{ form.ruta_destino.id_for_label }}">{{ form.ruta_destino.label }}</label>
-                        <div class="input-group">
-                            {{ form.ruta_destino }}
+                        <span class="form-label d-block">{{ form.ruta_destino.label }}</span>
+                        {{ form.ruta_destino }}
+                        <code class="backup-path" id="destinoCarpetaCopias">{{ ruta_copias }}</code>
+                        <div class="d-flex flex-wrap gap-2 mt-2">
                             <button type="button" class="btn btn-outline-success" data-bs-toggle="modal" data-bs-target="#selectorCarpetaCopias">
-                                <i class="fa-solid fa-folder-open me-2"></i>Seleccionar carpeta
+                                <i class="fa-solid fa-folder-open me-2"></i>Cambiar carpeta
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary" id="usarCarpetaPredeterminada">
+                                <i class="fa-solid fa-rotate-left me-2"></i>Usar predeterminada
                             </button>
                         </div>
-                        <div class="form-text">El selector muestra las carpetas disponibles para el equipo donde corre Piemonte. Déjala vacía para usar la carpeta predeterminada.</div>
+                        <div class="form-text">Elige una carpeta del servidor donde corre Piemonte, no de tu computador. La selección se aplica al guardar los cambios; «Usar predeterminada» restaura la ubicación automática.</div>
 {# Genera una sección repetida para cada elemento de «error in form.ruta_destino.errors». #}                        {% for error in form.ruta_destino.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
                     </div>
                 </div>
@@ -189,14 +193,14 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
             </div>
             <div class="modal-body">
-                <p class="small text-muted mb-2">Carpeta actual:</p>
+                <p class="small text-muted mb-2">Carpeta que estás explorando:</p>
                 <code class="backup-folder-path d-block mb-3" id="rutaActualSelectorCopias">Cargando carpetas...</code>
                 <div class="d-flex gap-2 mb-3">
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="subirCarpetaCopias" disabled>
-                        <i class="fa-solid fa-arrow-up me-1"></i>Subir
+                        <i class="fa-solid fa-arrow-up me-1"></i>Carpeta superior
                     </button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="raicesCarpetaCopias">
-                        <i class="fa-solid fa-hard-drive me-1"></i>Unidades
+                        <i class="fa-solid fa-house me-1"></i>Inicio
                     </button>
                 </div>
                 <div class="backup-folder-list border rounded" id="listaCarpetasCopias" role="list"></div>
@@ -205,7 +209,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
                 <button type="button" class="btn btn-success" id="usarCarpetaCopias" disabled>
-                    <i class="fa-solid fa-check me-2"></i>Guardar en esta carpeta
+                    <i class="fa-solid fa-check me-2"></i>Seleccionar esta carpeta
                 </button>
             </div>
         </div>
@@ -317,20 +321,25 @@
     const subir = document.getElementById('subirCarpetaCopias');
     const raices = document.getElementById('raicesCarpetaCopias');
     const usar = document.getElementById('usarCarpetaCopias');
+    const usarPredeterminada = document.getElementById('usarCarpetaPredeterminada');
+    const destinoVisible = document.getElementById('destinoCarpetaCopias');
+    const destinoPredeterminado = '{{ ruta_copias|escapejs }}';
     if (!dialog || !campoDestino || !window.bootstrap) return;
 
     let carpetaActual = '';
     let carpetaPadre = null;
     const modal = new bootstrap.Modal(dialog);
 
-    const cargarCarpetas = async (ruta = '') => {
+    const cargarCarpetas = async (ruta = '', desdeInicio = false) => {
         rutaActual.textContent = 'Cargando carpetas...';
         lista.replaceChildren();
         error.classList.add('d-none');
         usar.disabled = true;
+        subir.disabled = true;
         try {
             const url = new URL(endpoint, window.location.href);
             if (ruta) url.searchParams.set('ruta', ruta);
+            if (desdeInicio) url.searchParams.set('raices', '1');
             const respuesta = await fetch(url);
             const datos = await respuesta.json();
             if (!respuesta.ok) throw new Error(datos.error || 'No se pudieron cargar las carpetas.');
@@ -363,20 +372,26 @@
             });
         } catch (fallo) {
             rutaActual.textContent = carpetaActual || 'No disponible';
+            carpetaPadre = null;
+            subir.disabled = true;
             error.textContent = fallo.message;
             error.classList.remove('d-none');
         }
     };
 
-    dialog.addEventListener('show.bs.modal', () => cargarCarpetas());
+    dialog.addEventListener('show.bs.modal', () => cargarCarpetas(campoDestino.value));
     subir.addEventListener('click', () => {
         if (carpetaPadre) cargarCarpetas(carpetaPadre);
     });
-    raices.addEventListener('click', () => cargarCarpetas());
+    raices.addEventListener('click', () => cargarCarpetas('', true));
     usar.addEventListener('click', () => {
         campoDestino.value = carpetaActual;
+        destinoVisible.textContent = carpetaActual;
         modal.hide();
-        campoDestino.focus();
+    });
+    usarPredeterminada.addEventListener('click', () => {
+        campoDestino.value = '';
+        destinoVisible.textContent = destinoPredeterminado;
     });
 })();
 </script>

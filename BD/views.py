@@ -230,6 +230,8 @@ def configuracion_cartera_view(request):
 def copias_seguridad_view(request):
 	configuracion, _ = ConfiguracionCopiasSeguridad.objects.get_or_create(pk=1)
 	form = ConfiguracionCopiasSeguridadForm(instance=configuracion)
+	if request.method != 'POST' and configuracion.ruta_destino.strip():
+		form.initial['ruta_destino'] = str(directorio_copias(configuracion))
 	if request.method == 'POST':
 		accion = request.POST.get('accion')
 		if accion == 'guardar_programacion':
@@ -374,26 +376,51 @@ def subir_copia_proyecto_view(request):
 @require_GET
 def explorar_carpetas_copias_seguridad_view(request):
 	ruta_solicitada = request.GET.get('ruta', '').strip()
-	if not ruta_solicitada:
-		# La primera consulta muestra raíces locales disponibles sin asumir una letra de unidad o plataforma.
-		if os.name == 'nt' and hasattr(os, 'listdrives'):
-			rutas = [Path(unidad) for unidad in os.listdrives()]
-		else:
-			rutas = [Path(Path(settings.BASE_DIR).anchor or '/')]
+	ver_raices = request.GET.get('raices') == '1'
+	volumen = directorio_volumen_ferrocarril()
+	es_ferrocarril = es_despliegue_ferrocarril()
+	if es_ferrocarril and volumen is None:
 		return JsonResponse({
-			'actual': '',
-			'carpetas': [
-				{'nombre': ruta.anchor or str(ruta), 'ruta': str(ruta)}
-				for ruta in rutas if ruta.is_dir()
-			],
-		})
+			'error': 'Railway no tiene un Volume persistente montado para guardar las copias.',
+		}, status=503)
 
 	try:
-		ruta_original = Path(ruta_solicitada).expanduser()
-		# Se rechazan enlaces simbólicos antes de resolver rutas para limitar la navegación a carpetas directas.
-		if ruta_original.is_symlink():
-			return JsonResponse({'error': 'No se pueden explorar enlaces simbólicos.'}, status=400)
-		ruta_actual = ruta_original.resolve(strict=True)
+		if ruta_solicitada:
+			ruta_original = Path(ruta_solicitada).expanduser()
+			# Se rechazan enlaces simbólicos antes de resolver rutas para limitar la navegación a carpetas directas.
+			if ruta_original.is_symlink():
+				return JsonResponse({'error': 'No se pueden explorar enlaces simbólicos.'}, status=400)
+			ruta_actual = ruta_original.resolve(strict=True)
+		elif volumen:
+			if not volumen.is_dir():
+				return JsonResponse({
+					'error': 'No se encontró la carpeta del Volume persistente de Railway.',
+				}, status=503)
+			ruta_actual = volumen if ver_raices else directorio_copias()
+			if not ruta_actual.is_dir():
+				ruta_actual = volumen
+		elif ver_raices:
+			if os.name == 'nt' and hasattr(os, 'listdrives'):
+				rutas = [Path(unidad) for unidad in os.listdrives()]
+			else:
+				rutas = [Path(Path(settings.BASE_DIR).anchor or '/')]
+			return JsonResponse({
+				'actual': '',
+				'padre': None,
+				'carpetas': [
+					{'nombre': ruta.anchor or str(ruta), 'ruta': str(ruta)}
+					for ruta in rutas if ruta.is_dir()
+				],
+			})
+		else:
+			ruta_actual = directorio_copias()
+			while not ruta_actual.is_dir() and ruta_actual.parent != ruta_actual:
+				ruta_actual = ruta_actual.parent
+
+		if volumen and not ruta_actual.is_relative_to(volumen):
+			return JsonResponse({
+				'error': 'En Railway, el destino debe estar dentro del Volume persistente.',
+			}, status=400)
 		if not ruta_actual.is_dir():
 			return JsonResponse({'error': 'La ruta seleccionada no es una carpeta.'}, status=400)
 		carpetas = [
@@ -405,9 +432,13 @@ def explorar_carpetas_copias_seguridad_view(request):
 	except (OSError, RuntimeError, ValueError) as error:
 		return JsonResponse({'error': f'No se pudo abrir esa carpeta: {error}'}, status=400)
 
+	padre = ruta_actual.parent if ruta_actual.parent != ruta_actual else None
+	if volumen and (ruta_actual == volumen or not padre.is_relative_to(volumen)):
+		padre = None
+
 	return JsonResponse({
 		'actual': str(ruta_actual),
-		'padre': str(ruta_actual.parent) if ruta_actual.parent != ruta_actual else None,
+		'padre': str(padre) if padre else None,
 		'carpetas': carpetas,
 	})
 

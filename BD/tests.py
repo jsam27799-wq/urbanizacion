@@ -2964,7 +2964,8 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertContains(pagina, 'data-confirm-delete')
         self.assertContains(pagina, str(self.directorio_copias))
         self.assertContains(pagina, 'Seleccionar carpeta')
-        self.assertContains(pagina, 'equipo donde corre Piemonte')
+        self.assertContains(pagina, 'servidor donde corre Piemonte, no de tu computador')
+        self.assertContains(pagina, 'Usar predeterminada')
         destino_alternativo = Path(self.directorio_temporal.name) / 'dispositivo externo' / 'Piemonte'
 
         respuesta = self.client.post(reverse('copias_seguridad'), {
@@ -3144,6 +3145,85 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertIn('subcarpeta', [carpeta['nombre'] for carpeta in datos['carpetas']])
         self.assertNotIn('archivo.txt', [carpeta['nombre'] for carpeta in datos['carpetas']])
 
+    def test_selector_abre_en_la_carpeta_de_destino_guardada(self):
+        carpeta_destino = self.proyecto_temporal.parent / 'destino guardado'
+        (carpeta_destino / 'subcarpeta').mkdir(parents=True)
+        ConfiguracionCopiasSeguridad.objects.create(
+            pk=1,
+            ruta_destino=str(carpeta_destino),
+        )
+        self.client.force_login(self.administrador)
+
+        respuesta = self.client.get(reverse('explorar_carpetas_copias_seguridad'))
+
+        self.assertEqual(respuesta.status_code, 200)
+        datos = respuesta.json()
+        self.assertEqual(datos['actual'], str(carpeta_destino.resolve()))
+        self.assertIn('subcarpeta', [carpeta['nombre'] for carpeta in datos['carpetas']])
+
+    def test_selector_ferrocarril_se_limita_al_volume_persistente(self):
+        volumen = Path(self.directorio_temporal.name) / 'volume'
+        carpeta_destino = volumen / 'respaldos'
+        carpeta_destino.mkdir(parents=True)
+        carpeta_externa = Path(self.directorio_temporal.name) / 'otra carpeta'
+        carpeta_externa.mkdir()
+        ConfiguracionCopiasSeguridad.objects.create(
+            pk=1,
+            ruta_destino=str(carpeta_destino),
+        )
+        self.client.force_login(self.administrador)
+
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': str(volumen),
+        }):
+            respuesta_destino = self.client.get(reverse('explorar_carpetas_copias_seguridad'))
+            respuesta_inicio = self.client.get(
+                reverse('explorar_carpetas_copias_seguridad'),
+                {'raices': '1'},
+            )
+            respuesta_externa = self.client.get(
+                reverse('explorar_carpetas_copias_seguridad'),
+                {'ruta': str(carpeta_externa)},
+            )
+
+        self.assertEqual(respuesta_destino.json()['actual'], str(carpeta_destino.resolve()))
+        self.assertEqual(respuesta_inicio.json()['actual'], str(volumen.resolve()))
+        self.assertEqual(respuesta_destino.json()['padre'], str(volumen.resolve()))
+        self.assertEqual(respuesta_externa.status_code, 400)
+        self.assertIn('dentro del Volume persistente', respuesta_externa.json()['error'])
+
+    def test_selector_ferrocarril_informa_si_falta_el_volume(self):
+        self.client.force_login(self.administrador)
+
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': '',
+        }):
+            respuesta = self.client.get(reverse('explorar_carpetas_copias_seguridad'))
+
+        self.assertEqual(respuesta.status_code, 503)
+        self.assertIn('Volume persistente', respuesta.json()['error'])
+
+    def test_formulario_rechaza_destino_ferrocarril_fuera_del_volume(self):
+        volumen = Path(self.directorio_temporal.name) / 'volume'
+        carpeta_externa = Path(self.directorio_temporal.name) / 'otra carpeta'
+        volumen.mkdir()
+        carpeta_externa.mkdir()
+
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': str(volumen),
+        }):
+            form = ConfiguracionCopiasSeguridadForm(data={
+                'intervalo': '1',
+                'unidad_intervalo': 'dias',
+                'automaticas_activas': 'on',
+                'ruta_destino': str(carpeta_externa),
+            })
+            self.assertFalse(form.is_valid())
+            self.assertIn('Volume persistente', form.errors['ruta_destino'][0])
+
     # Verifica el comportamiento de selector de carpetas requiere administrador y sus condiciones relevantes.
     def test_selector_de_carpetas_requiere_administrador(self):
         usuario = User.objects.create_user(username='usuario-selector', password='Clave-segura1!')
@@ -3156,7 +3236,10 @@ class CopiasSeguridadTests(TransactionTestCase):
     def test_selector_de_carpetas_muestra_raices_sin_listdrives(self):
         from BD.views import explorar_carpetas_copias_seguridad_view
 
-        solicitud = RequestFactory().get(reverse('explorar_carpetas_copias_seguridad'))
+        solicitud = RequestFactory().get(
+            reverse('explorar_carpetas_copias_seguridad'),
+            {'raices': '1'},
+        )
         solicitud.user = self.administrador
         with patch('BD.views.os.name', 'posix'):
             respuesta = explorar_carpetas_copias_seguridad_view(solicitud)

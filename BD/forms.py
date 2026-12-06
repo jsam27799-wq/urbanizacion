@@ -1150,11 +1150,7 @@ class ConfiguracionCopiasSeguridadForm(forms.ModelForm):
             'intervalo': forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'max': '365', 'step': '1'}),
             'unidad_intervalo': forms.Select(attrs={'class': 'form-select'}),
             'automaticas_activas': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
-            'ruta_destino': forms.TextInput(attrs={
-                'class': 'form-control',
-                'placeholder': r'C:\Copias\Piemonte',
-                'autocomplete': 'off',
-            }),
+            'ruta_destino': forms.HiddenInput(),
         }
 
     # Valida y normaliza el campo intervalo antes de aceptar el formulario.
@@ -1177,8 +1173,22 @@ class ConfiguracionCopiasSeguridadForm(forms.ModelForm):
             proyecto = Path(settings.BASE_DIR).resolve()
             ruta_resuelta.relative_to(proyecto)
         except ValueError:
-            return str(ruta_resuelta)
-        raise forms.ValidationError('La carpeta de copias debe estar fuera del proyecto para evitar incluir las copias dentro de sí mismas.')
+            pass
+        else:
+            raise forms.ValidationError('La carpeta de copias debe estar fuera del proyecto para evitar incluir las copias dentro de sí mismas.')
+
+        from .copias_seguridad import directorio_volumen_ferrocarril, es_despliegue_ferrocarril
+
+        if es_despliegue_ferrocarril():
+            volumen = directorio_volumen_ferrocarril()
+            if volumen is None:
+                raise forms.ValidationError('Railway necesita un Volume persistente antes de elegir una carpeta.')
+            try:
+                ruta_resuelta.relative_to(volumen)
+            except ValueError:
+                raise forms.ValidationError('En Railway, la carpeta de copias debe estar dentro del Volume persistente.')
+
+        return str(ruta_resuelta)
 
 
 # Define campos y reglas reutilizables para casa edicion formulario.
