@@ -166,7 +166,7 @@
                             <label for="{{ form.frecuencia_mora.id_for_label }}" class="form-label">{{ form.frecuencia_mora.label }}</label>
                             {{ form.frecuencia_mora }}
 {# Genera una sección repetida para cada elemento de «error in form.frecuencia_mora.errors». #}                            {% for error in form.frecuencia_mora.errors %}<div class="text-danger small mt-1">{{ error }}</div>{% endfor %}
-{# Muestra este contenido únicamente cuando se cumple la condición «form.frecuencia_mora.value == 'minuto'». #}                            {% if form.frecuencia_mora.value == 'minuto' %}<div class="alert alert-warning mt-3 mb-0">Modo de prueba activo: cada minuto se agrega la administración mensual y se calcula la mora sobre el saldo acumulado previo. El cálculo se actualiza mientras un administrador tenga la aplicación abierta. Desactívalo al terminar la prueba.</div>{% endif %}
+{# Muestra este contenido únicamente cuando se cumple la condición «form.frecuencia_mora.value == 'minuto'». #}                            {% if form.frecuencia_mora.value == 'minuto' %}<div class="alert alert-warning mt-3 mb-0">Modo de prueba temporal: simula la administración y la mora cada minuto sin modificar los saldos reales. Se desactiva automáticamente después de 30 minutos; al desactivarlo, la cartera real conserva sus valores y su calendario mensual.</div>{% endif %}
                         </div>
                     </div>
                     <div class="col-lg-5">

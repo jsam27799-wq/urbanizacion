@@ -65,11 +65,22 @@
                 </div>
                 <button type="submit" class="btn btn-success mt-4"><i class="fa-solid fa-floppy-disk me-2"></i>Guardar Cambios</button>
             </form>
+            {% if es_ferrocarril %}
+            <div class="alert {% if volumen_ferrocarril %}alert-info{% else %}alert-warning{% endif %} mt-4 mb-0">
+                {% if volumen_ferrocarril %}
+                <strong>Almacenamiento persistente de Railway:</strong> las copias se guardan en <code>{{ ruta_copias }}</code>, dentro del volumen montado en <code>{{ volumen_ferrocarril }}</code>.
+                {% else %}
+                <strong>Falta un volumen persistente de Railway:</strong> no se crearán copias para evitar que desaparezcan al reiniciar o desplegar el servicio. Monta un Volume; Railway define <code>RAILWAY_VOLUME_MOUNT_PATH</code> automáticamente.
+                {% endif %}
+                Para las copias automáticas, crea un servicio Cron de Railway con el comando <code>python manage.py revisar_copias_seguridad</code> y una frecuencia de revisión de al menos 5 minutos (por ejemplo, <code>*/5 * * * *</code>, UTC). El comando crea ambos alcances cuando vence el intervalo configurado.
+            </div>
+            {% else %}
             <div class="alert alert-info mt-4 mb-0">
                 <strong>Requisito para la ejecución automática:</strong> configura el Programador de tareas de Windows para ejecutar cada minuto, usando el mismo entorno del proyecto:
                 <code>python manage.py revisar_copias_seguridad</code>.
                 Cuando llega la frecuencia elegida, el comando crea o actualiza una copia del proyecto completo y otra solo de información.
             </div>
+            {% endif %}
         </div>
     </section>
 
@@ -81,7 +92,7 @@
                 <span class="form-label d-block">Carpeta de destino actual</span>
                 <code class="backup-path">{{ ruta_copias }}</code>
             </div>
-            <p class="form-text">El ZIP incluye el programa, la base de datos y los archivos del proyecto. La recuperación del programa completo se hace fuera de la aplicación. Se conservan las 4 copias más recientes de este tipo; si el contenido es idéntico, se reemplaza la copia anterior por la más reciente.</p>
+            <p class="form-text">El ZIP incluye el programa, la base de datos y los archivos del proyecto. La recuperación del programa completo se hace fuera de la aplicación. Se conservan las 2 copias más recientes; al crear una tercera, se elimina la más antigua. Si el contenido es idéntico, se reemplaza la copia anterior por la más reciente.</p>
 {# Esta estructura presenta el bloque de formulario de captura de la pantalla. #}            <form method="post" data-native-submit>
                 {% csrf_token %}
                 <input type="hidden" name="accion" value="crear_manual">
@@ -111,7 +122,7 @@
 {# Esta estructura presenta el bloque de sección visual de la pantalla. #}    <section class="card form-panel">
         <div class="card-body">
             <h2 class="backup-section-title"><i class="fa-solid fa-database me-2"></i>Solo información</h2>
-            <p>Guarda únicamente una copia de la base de datos: SQLite usa el formato .sqlite3 y MySQL usa JSONL. No incluye el código ni los archivos multimedia. Se conservan las 4 copias más recientes de información.</p>
+            <p>Guarda únicamente una copia de la base de datos: SQLite usa el formato .sqlite3 y MySQL usa JSONL. No incluye el código ni los archivos multimedia. Se conservan las 4 copias más recientes; al crear una quinta, se elimina la más antigua.</p>
 {# Esta estructura presenta el bloque de formulario de captura de la pantalla. #}            <form method="post" class="mb-4" data-native-submit>
                 {% csrf_token %}
                 <input type="hidden" name="accion" value="crear_informacion">
@@ -120,6 +131,7 @@
             <hr>
             <h3 class="backup-section-title">Restaurar información desde un archivo</h3>
             <p class="form-text">La copia preventiva se crea automáticamente antes de importar. Se agregan registros faltantes; si hay conflicto, solo se reemplaza un registro cuando su fecha permite comprobar que la copia es más reciente. Si no se puede comparar, se conserva el registro actual.</p>
+            <p class="form-text">La copia cargada y la copia preventiva se guardan en la carpeta de destino configurada.</p>
 {# Esta estructura presenta el bloque de formulario de captura de la pantalla. #}            <form method="post" action="{% url 'restaurar_copia_informacion' %}" enctype="multipart/form-data" data-confirm-modal="fusion" data-native-submit>
                 {% csrf_token %}
                 <div class="mb-3">

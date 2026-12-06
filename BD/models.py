@@ -135,6 +135,7 @@ class ConfiguracionCartera(models.Model):
     monto_aumento_mensual = models.DecimalField(max_digits=16, decimal_places=2, default=0, db_column='Monto_Aumento_Mensual')
     dia_vencimiento = models.PositiveSmallIntegerField(default=30)
     frecuencia_mora = models.CharField(max_length=10, choices=FRECUENCIAS_MORA, default='mensual')
+    prueba_mora_iniciada = models.DateTimeField(null=True, blank=True)
     tiempo_domiciliario_minutos = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1)])
     estados_visualizacion = models.JSONField(default=dict, blank=True)
 

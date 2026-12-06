@@ -44,6 +44,7 @@ urlpatterns = [
     path('reportes/pdf/', bd_views.reporte_pdf_view, name='reporte_pdf'),
     path('reportes/pagos/excel/', bd_views.reporte_excel_pagos_view, name='reporte_excel_pagos'),
     path('configuracion/cartera/', bd_views.configuracion_cartera_view, name='configuracion_cartera'),
+    path('internal/copias-seguridad/run/', bd_views.ejecutar_copias_automaticas_view, name='ejecutar_copias_automaticas'),
     path('copias-seguridad/', bd_views.copias_seguridad_view, name='copias_seguridad'),
     path('copias-seguridad/carpetas/', bd_views.explorar_carpetas_copias_seguridad_view, name='explorar_carpetas_copias_seguridad'),
     path('copias-seguridad/restaurar-informacion/', bd_views.restaurar_copia_informacion_view, name='restaurar_copia_informacion'),

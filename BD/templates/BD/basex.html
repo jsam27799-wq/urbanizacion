@@ -573,17 +573,22 @@
             if (filaPendiente.dataset.onlyPending === 'true') filaPendiente.hidden = importe <= 0;
         });
     };
+    const haySaldosEnPantalla = () => Boolean(document.querySelector('[data-house-balance]'));
     const solicitarActualizacionSaldos = () => {
+        if (!haySaldosEnPantalla()) return;
         actualizarSaldos().catch((error) => console.error('No se pudieron actualizar los saldos de cartera.', error));
     };
     const inicializarActualizacionSaldos = () => {
-        if (window.actualizacionSaldosIniciada) return;
+        if (window.actualizacionSaldosIniciada || !haySaldosEnPantalla()) return;
         window.actualizacionSaldosIniciada = true;
         solicitarActualizacionSaldos();
         window.setInterval(solicitarActualizacionSaldos, 60000);
     };
     inicializarActualizacionSaldos();
-    document.addEventListener('piemonte:contenido-actualizado', solicitarActualizacionSaldos);
+    document.addEventListener('piemonte:contenido-actualizado', () => {
+        if (window.actualizacionSaldosIniciada) solicitarActualizacionSaldos();
+        else inicializarActualizacionSaldos();
+    });
 })();
 </script>
 {% endif %}

@@ -10,26 +10,27 @@ from django.contrib.auth import update_session_auth_hash
 from django.conf import settings
 from django.db.models import Prefetch, Q, Sum
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
 from datetime import datetime, timedelta
 from math import ceil
 from pathlib import Path
+import hmac
+import logging
+import os
+import sqlite3
 
 from .forms import AdminResetPasswordForm, CasaEdicionForm, CasaForm, ConfiguracionCarteraForm, ConfiguracionCopiasSeguridadForm, DomicilioForm, DomicilioIngresoForm, GuardiaEdicionForm, GuardiaForm, NotaForm, NovedadForm, PagoForm, PaqueteForm, PaqueteIngresoForm, PropietarioForm, ResenaForm, ResidenteDirectorioForm, ResidenteForm, ResidenteSecundarioFormSet, UsuarioForm, VisitanteEstadoForm, VisitanteForm, VisitanteIngresoForm
 from .auditoria import registrar_evento_bitacora
 from .models import Casa, CasaResidente, ConfiguracionCartera, ConfiguracionCopiasSeguridad, CopiaSeguridad, Domicilio, Guardia, Notas, Novedad, Paquete, Pago, Proceso, Propietario, Resena, Residente, Visitante
 from .reportes import DATE_FILTER_REPORTS, HOUSE_FILTER_REPORTS, REPORT_OPTIONS, build_payment_summary, build_report_rows, generate_payment_receipt_pdf, generate_payments_excel, generate_report_pdf
-from .cartera import aplicar_mora_vencida, saldos_actuales_por_casa
-from .copias_seguridad import CopiaInformacionIdentica, crear_copia_seguridad, directorio_copias, intervalo_configurado, restaurar_copia_informacion, ruta_archivo_copia, subir_copia_proyecto
+from .cartera import aplicar_mora_vencida, saldos_actuales_por_casa, saldos_simulados_por_casa
+from .copias_seguridad import CopiaInformacionIdentica, crear_copia_seguridad, directorio_copias, directorio_volumen_ferrocarril, es_despliegue_ferrocarril, intervalo_configurado, restaurar_copia_informacion, revisar_copia_automatica, ruta_archivo_copia, subir_copia_proyecto
 from core.models import PerfilUsuario
 from core.permissions import obtener_rol_resena, puede_enviar_resena
-import logging
-import os
-import sqlite3
-from django.views.decorators.http import require_GET
 
 
 logger = logging.getLogger(__name__)
-
 
 def redirectar_a_registros(nombre_url):
 	return redirect(f'{reverse(nombre_url)}?registros=1')
@@ -209,13 +210,12 @@ def configuracion_cartera_view(request):
 	)
 	if request.method == 'POST' and form.is_valid():
 		configuracion = form.save(commit=False)
+		if configuracion.frecuencia_mora == 'minuto':
+			if frecuencia_anterior != 'minuto':
+				configuracion.prueba_mora_iniciada = timezone.now()
+		else:
+			configuracion.prueba_mora_iniciada = None
 		configuracion.save()
-		if configuracion.frecuencia_mora != frecuencia_anterior:
-			ahora = timezone.now()
-			Casa.objects.all().update(
-				ultima_mora_calculada=ahora,
-				ultima_mora_aplicada=timezone.localdate(ahora),
-			)
 		messages.success(request, 'Configuración actualizada correctamente.')
 		return redirect('configuracion_cartera')
 	return render(request, 'BD/configuracion_cartera.html', {
@@ -279,7 +279,39 @@ def copias_seguridad_view(request):
 		'configuracion': configuracion,
 		'copias': copias,
 		'ruta_copias': directorio_copias(configuracion),
+		'es_ferrocarril': es_despliegue_ferrocarril(),
+		'volumen_ferrocarril': directorio_volumen_ferrocarril(),
 		'active_nav': 'copias_seguridad',
+	})
+
+
+# Dispara las copias automáticas desde Railway sin exponer una operación administrativa sin autenticar.
+@csrf_exempt
+@require_POST
+def ejecutar_copias_automaticas_view(request):
+	token_configurado = os.environ.get('PIEMONTE_BACKUP_CRON_TOKEN', '').strip()
+	if not token_configurado:
+		return JsonResponse({'error': 'El disparador de copias no está configurado.'}, status=503)
+
+	esquema, separador, token_recibido = request.headers.get('Authorization', '').partition(' ')
+	if (
+		esquema.lower() != 'bearer'
+		or not separador
+		or not hmac.compare_digest(token_recibido.encode('utf-8'), token_configurado.encode('utf-8'))
+	):
+		return JsonResponse({'error': 'No autorizado.'}, status=401)
+
+	try:
+		copias, creadas = revisar_copia_automatica()
+	except (DatabaseError, OSError, RuntimeError, ValueError, sqlite3.Error):
+		logger.exception('No se pudieron completar las copias automáticas solicitadas por Railway.')
+		return JsonResponse({'error': 'No se pudieron completar las copias automáticas.'}, status=500)
+
+	if copias is None:
+		return JsonResponse({'status': 'not_due'})
+	return JsonResponse({
+		'status': 'completed',
+		'created': {'project': creadas[0], 'information': creadas[1]},
 	})
 
 
@@ -425,7 +457,10 @@ def actualizar_saldos_cartera_view(request):
 	# Los propietarios solo reciben los saldos de sus propias viviendas; administración conserva el conjunto completo.
 	if es_propietario(request.user) and not es_administrador(request.user):
 		casas = casas.filter(id_propietario__usuario=request.user)
-	saldos = saldos_actuales_por_casa(casas)
+	if configuracion.frecuencia_mora == 'minuto':
+		saldos = saldos_simulados_por_casa(casas, configuracion)
+	else:
+		saldos = saldos_actuales_por_casa(casas)
 	return JsonResponse({'saldos': {str(casa_id): str(saldo) for casa_id, saldo in saldos.items()}})
 
 

@@ -1,6 +1,7 @@
 # Módulo: Agrupa pruebas automatizadas de los comportamientos y reglas de la aplicación.
 import sqlite3
 import json
+import os
 import tempfile
 import zipfile
 from contextlib import closing
@@ -23,7 +24,7 @@ from openpyxl import load_workbook
 
 from BD.forms import CasaEdicionForm, CasaForm, ConfiguracionCarteraForm, ConfiguracionCopiasSeguridadForm, DomicilioForm, DomicilioIngresoForm, GuardiaEdicionForm, GuardiaForm, NotaForm, NovedadForm, PagoForm, PaqueteForm, PaqueteIngresoForm, PropietarioForm, ResenaForm, ResidenteForm, ResidenteSecundarioFormSet, UsuarioForm, VisitanteIngresoForm
 from BD.models import Casa, CasaResidente, ConfiguracionCartera, ConfiguracionCopiasSeguridad, CopiaSeguridad, Domicilio, Guardia, Notas, Novedad, Paquete, Pago, Proceso, Propietario, RegistroBitacora, Resena, Residente, Visitante
-from BD.cartera import aplicar_mora_vencida, saldos_actuales_por_casa
+from BD.cartera import aplicar_mora_vencida, saldos_actuales_por_casa, saldos_simulados_por_casa
 from BD.reportes import build_payment_summary, build_report_rows
 from BD.views import generar_casas_en_lote
 
@@ -2279,13 +2280,26 @@ class MoraCarteraTests(TestCase):
         configuracion.frecuencia_mora = 'minuto'
         configuracion.porcentaje_mora = Decimal('2.00')
         configuracion.monto_aumento_mensual = Decimal('500000.00')
-        configuracion.save(update_fields=('frecuencia_mora', 'porcentaje_mora', 'monto_aumento_mensual'))
+        configuracion.prueba_mora_iniciada = ahora
+        configuracion.save(update_fields=(
+            'frecuencia_mora',
+            'porcentaje_mora',
+            'monto_aumento_mensual',
+            'prueba_mora_iniciada',
+        ))
 
         actualizadas = aplicar_mora_vencida(ahora=ahora + timedelta(minutes=2, seconds=15))
         casa.refresh_from_db()
+        configuracion.refresh_from_db()
 
-        self.assertEqual(actualizadas, 2)
-        self.assertEqual(casa.cartera + casa.saldo_mora, Decimal('1530200.00'))
+        self.assertEqual(actualizadas, 0)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+        self.assertEqual(casa.saldo_mora, Decimal('0.00'))
+        self.assertEqual(casa.ultima_mora_calculada, ahora)
+        self.assertEqual(
+            saldos_simulados_por_casa([casa], configuracion, ahora + timedelta(minutes=2)),
+            {casa.pk: Decimal('1530200.00')},
+        )
 
     def test_modo_prueba_aplica_mora_a_casa_con_saldo_sin_pago_confirmado(self):
         propietario = self.crear_propietario(cedula=771004, correo='laura.gil.sinpago@gmail.com')
@@ -2303,16 +2317,27 @@ class MoraCarteraTests(TestCase):
         configuracion.frecuencia_mora = 'minuto'
         configuracion.porcentaje_mora = Decimal('2.00')
         configuracion.monto_aumento_mensual = Decimal('0.00')
-        configuracion.save(update_fields=('frecuencia_mora', 'porcentaje_mora', 'monto_aumento_mensual'))
+        configuracion.prueba_mora_iniciada = ahora
+        configuracion.save(update_fields=(
+            'frecuencia_mora',
+            'porcentaje_mora',
+            'monto_aumento_mensual',
+            'prueba_mora_iniciada',
+        ))
 
         actualizadas = aplicar_mora_vencida(ahora=ahora + timedelta(minutes=1))
         casa.refresh_from_db()
 
-        self.assertEqual(actualizadas, 1)
-        self.assertEqual(casa.saldo_mora, Decimal('10000.00'))
+        self.assertEqual(actualizadas, 0)
+        self.assertEqual(casa.saldo_mora, Decimal('0.00'))
+        self.assertEqual(
+            saldos_simulados_por_casa([casa], configuracion, ahora + timedelta(minutes=1)),
+            {casa.pk: Decimal('510000.00')},
+        )
 
     def test_endpoint_modo_prueba_devuelve_casa_con_saldo_sin_pago_confirmado(self):
         propietario = self.crear_propietario(cedula=771005, correo='laura.gil.endpoint-sinpago@gmail.com')
+        ultima_mora_calculada = timezone.now() - timedelta(minutes=1, seconds=5)
         casa = Casa.objects.create(
             numero_casa=906,
             cantidad_personas=2,
@@ -2320,13 +2345,19 @@ class MoraCarteraTests(TestCase):
             estado='Ocupada',
             cartera=Decimal('500000.00'),
             id_propietario=propietario,
-            ultima_mora_calculada=timezone.now() - timedelta(minutes=1, seconds=5),
+            ultima_mora_calculada=ultima_mora_calculada,
         )
         configuracion = ConfiguracionCartera.objects.get(pk=1)
         configuracion.frecuencia_mora = 'minuto'
         configuracion.porcentaje_mora = Decimal('2.00')
         configuracion.monto_aumento_mensual = Decimal('0.00')
-        configuracion.save(update_fields=('frecuencia_mora', 'porcentaje_mora', 'monto_aumento_mensual'))
+        configuracion.prueba_mora_iniciada = timezone.now() - timedelta(minutes=1, seconds=5)
+        configuracion.save(update_fields=(
+            'frecuencia_mora',
+            'porcentaje_mora',
+            'monto_aumento_mensual',
+            'prueba_mora_iniciada',
+        ))
         administrador = User.objects.create_user(username='admin-cartera-sin-pago', password='clave', is_staff=True)
         self.client.force_login(administrador)
 
@@ -2334,6 +2365,10 @@ class MoraCarteraTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['saldos'][str(casa.pk)], '510000.00')
+        casa.refresh_from_db()
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+        self.assertEqual(casa.saldo_mora, Decimal('0.00'))
+        self.assertEqual(casa.ultima_mora_calculada, ultima_mora_calculada)
 
     # Verifica el comportamiento de endpoint aplica el minuto y retorna el saldo y sus condiciones relevantes.
     def test_endpoint_aplica_el_minuto_y_retorna_el_saldo(self):
@@ -2388,15 +2423,22 @@ class MoraCarteraTests(TestCase):
         self.assertEqual(configuracion.porcentaje_mora, Decimal('2.50'))
         self.assertEqual(configuracion.dia_vencimiento, 28)
         self.assertEqual(configuracion.frecuencia_mora, 'minuto')
+        self.assertIsNotNone(configuracion.prueba_mora_iniciada)
         self.assertEqual(configuracion.tiempo_domiciliario_minutos, 5)
 
-    def test_cambiar_frecuencia_reinicia_reloj_de_todas_las_casas(self):
+    def test_modo_prueba_no_cambia_saldos_ni_calendario_al_activarse_o_desactivarse(self):
         configuracion = ConfiguracionCartera.objects.get(pk=1)
         configuracion.frecuencia_mora = 'mensual'
         configuracion.monto_aumento_mensual = Decimal('0.00')
-        configuracion.save(update_fields=('frecuencia_mora', 'monto_aumento_mensual'))
+        configuracion.prueba_mora_iniciada = None
+        configuracion.save(update_fields=(
+            'frecuencia_mora',
+            'monto_aumento_mensual',
+            'prueba_mora_iniciada',
+        ))
         propietario = self.crear_propietario(cedula=771006, correo='laura.gil.reloj@gmail.com')
         hace_dos_dias = timezone.now() - timedelta(days=2)
+        ultima_mora_aplicada = date(2026, 9, 30)
         casa = Casa.objects.create(
             numero_casa=907,
             cantidad_personas=2,
@@ -2405,22 +2447,134 @@ class MoraCarteraTests(TestCase):
             cartera=Decimal('500000.00'),
             id_propietario=propietario,
             ultima_mora_calculada=hace_dos_dias,
+            ultima_mora_aplicada=ultima_mora_aplicada,
         )
         administrador = User.objects.create_user(username='admin-config-reloj', password='clave', is_staff=True)
         self.client.force_login(administrador)
 
-        response = self.client.post(reverse('configuracion_cartera'), {
+        datos = {
             'porcentaje_mora': '2.00',
             'monto_aumento_mensual': '0.00',
             'dia_vencimiento': '29',
             'frecuencia_mora': 'minuto',
             'tiempo_domiciliario_minutos': '1',
-        })
+        }
+        response = self.client.post(reverse('configuracion_cartera'), datos)
 
         self.assertRedirects(response, reverse('configuracion_cartera'))
         casa.refresh_from_db()
-        self.assertGreater(casa.ultima_mora_calculada, hace_dos_dias)
-        self.assertEqual(casa.ultima_mora_aplicada, timezone.localdate())
+        configuracion.refresh_from_db()
+        inicio_prueba = configuracion.prueba_mora_iniciada
+        self.assertIsNotNone(inicio_prueba)
+        self.assertEqual(casa.ultima_mora_calculada, hace_dos_dias)
+        self.assertEqual(casa.ultima_mora_aplicada, ultima_mora_aplicada)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+
+        datos['frecuencia_mora'] = 'mensual'
+        response = self.client.post(reverse('configuracion_cartera'), datos)
+
+        self.assertRedirects(response, reverse('configuracion_cartera'))
+        casa.refresh_from_db()
+        configuracion.refresh_from_db()
+        self.assertEqual(configuracion.frecuencia_mora, 'mensual')
+        self.assertIsNone(configuracion.prueba_mora_iniciada)
+        self.assertEqual(casa.ultima_mora_calculada, hace_dos_dias)
+        self.assertEqual(casa.ultima_mora_aplicada, ultima_mora_aplicada)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+
+    def test_modo_prueba_limita_simulacion_a_30_minutos_y_expira(self):
+        ahora = timezone.now()
+        casa = Casa.objects.create(
+            numero_casa=908,
+            cantidad_personas=2,
+            cantidad_residentes=1,
+            estado='Ocupada',
+            cartera=Decimal('500000.00'),
+            ultima_mora_aplicada=date(2026, 9, 30),
+        )
+        configuracion = ConfiguracionCartera.objects.get(pk=1)
+        configuracion.frecuencia_mora = 'minuto'
+        configuracion.porcentaje_mora = Decimal('2.00')
+        configuracion.monto_aumento_mensual = Decimal('0.00')
+        configuracion.prueba_mora_iniciada = ahora - timedelta(minutes=30)
+        configuracion.save(update_fields=(
+            'frecuencia_mora',
+            'porcentaje_mora',
+            'monto_aumento_mensual',
+            'prueba_mora_iniciada',
+        ))
+
+        saldo_a_30_minutos = saldos_simulados_por_casa(
+            [casa],
+            configuracion,
+            configuracion.prueba_mora_iniciada + timedelta(minutes=30),
+        )
+        saldo_mas_alla_del_limite = saldos_simulados_por_casa(
+            [casa],
+            configuracion,
+            configuracion.prueba_mora_iniciada + timedelta(minutes=90),
+        )
+
+        self.assertEqual(saldo_mas_alla_del_limite, saldo_a_30_minutos)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+
+        aplicar_mora_vencida(ahora=ahora)
+        configuracion.refresh_from_db()
+        casa.refresh_from_db()
+        self.assertEqual(configuracion.frecuencia_mora, 'mensual')
+        self.assertIsNone(configuracion.prueba_mora_iniciada)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+        self.assertEqual(casa.ultima_mora_aplicada, date(2026, 9, 30))
+
+    def test_modo_prueba_heredado_sin_inicio_se_cierra_sin_cambiar_saldos(self):
+        casa = Casa.objects.create(
+            numero_casa=909,
+            cantidad_personas=2,
+            cantidad_residentes=1,
+            estado='Ocupada',
+            cartera=Decimal('500000.00'),
+        )
+        configuracion = ConfiguracionCartera.objects.get(pk=1)
+        configuracion.frecuencia_mora = 'minuto'
+        configuracion.prueba_mora_iniciada = None
+        configuracion.save(update_fields=('frecuencia_mora', 'prueba_mora_iniciada'))
+
+        aplicar_mora_vencida()
+
+        configuracion.refresh_from_db()
+        casa.refresh_from_db()
+        self.assertEqual(configuracion.frecuencia_mora, 'mensual')
+        self.assertIsNone(configuracion.prueba_mora_iniciada)
+        self.assertEqual(casa.cartera, Decimal('500000.00'))
+        self.assertEqual(casa.saldo_mora, Decimal('0.00'))
+
+    def test_modulos_de_cartera_no_fallan_con_modo_prueba_heredado(self):
+        configuracion = ConfiguracionCartera.objects.get(pk=1)
+        configuracion.frecuencia_mora = 'minuto'
+        configuracion.prueba_mora_iniciada = None
+        configuracion.save(update_fields=('frecuencia_mora', 'prueba_mora_iniciada'))
+        administrador = User.objects.create_user(
+            username='admin-modo-prueba-heredado',
+            password='clave',
+            is_staff=True,
+        )
+        self.client.force_login(administrador)
+
+        for ruta in (
+            'reportes',
+            'reporte_pdf',
+            'reporte_excel_pagos',
+            'configuracion_cartera',
+            'registrar_casa',
+            'registrar_pago',
+        ):
+            with self.subTest(ruta=ruta):
+                response = self.client.get(reverse(ruta))
+                self.assertLess(response.status_code, 500)
+
+        configuracion.refresh_from_db()
+        self.assertEqual(configuracion.frecuencia_mora, 'mensual')
+        self.assertIsNone(configuracion.prueba_mora_iniciada)
 
     # Verifica el comportamiento de estado se puede personalizar sin alterar otros datos de visualizacion y sus condiciones relevantes.
     def test_estado_se_puede_personalizar_sin_alterar_otros_datos_de_visualizacion(self):
@@ -2803,6 +2957,7 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertContains(pagina, 'Copias de Seguridad')
         self.assertContains(pagina, 'Solo información')
         self.assertContains(pagina, 'Subir y fusionar')
+        self.assertContains(pagina, 'La copia cargada y la copia preventiva se guardan en la carpeta de destino configurada.')
         self.assertContains(pagina, 'Subir ZIP del proyecto')
         self.assertContains(pagina, '¿Fusionar esta información?')
         self.assertContains(pagina, '¿Eliminar este elemento?')
@@ -2831,6 +2986,119 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertContains(pagina_con_resultado, str(destino_alternativo))
         self.assertContains(pagina_con_resultado, 'id="siteNotificationModal"')
         self.assertContains(pagina_con_resultado, 'La programación y la carpeta de destino se guardaron correctamente.')
+
+    def test_ferrocarril_usa_volumen_persistente_y_rechaza_crear_sin_volumen(self):
+        from BD.copias_seguridad import _preparar_directorio_copias, directorio_copias
+
+        volumen = self.proyecto_temporal / 'volume'
+        configuracion = ConfiguracionCopiasSeguridad(ruta_destino=str(self.directorio_copias))
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': str(volumen),
+        }):
+            carpeta = directorio_copias(configuracion)
+            self.assertEqual(carpeta, volumen / 'copia de seguridad Piemonte')
+            self.assertEqual(_preparar_directorio_copias(), carpeta)
+            self.assertTrue(carpeta.is_dir())
+
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': '',
+        }):
+            with self.assertRaisesRegex(RuntimeError, 'volumen persistente'):
+                _preparar_directorio_copias()
+
+    def test_pantalla_ferrocarril_advierte_si_no_hay_volumen_persistente(self):
+        self.client.force_login(self.administrador)
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': '',
+        }):
+            respuesta = self.client.get(reverse('copias_seguridad'))
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'Falta un volumen persistente de Railway')
+        self.assertContains(respuesta, 'no se crearán copias')
+
+    def test_pantalla_ferrocarril_muestra_la_ruta_persistente(self):
+        self.client.force_login(self.administrador)
+        volumen = self.proyecto_temporal / 'volume'
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': str(volumen),
+        }):
+            respuesta = self.client.get(reverse('copias_seguridad'))
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'Almacenamiento persistente de Railway')
+        self.assertContains(respuesta, str(volumen))
+
+    def test_copia_de_programa_no_incluye_el_volumen_de_respaldos_montado_en_el_proyecto(self):
+        from BD.copias_seguridad import _archivos_programa
+
+        volumen = self.proyecto_temporal / 'volume'
+        carpeta_copias = volumen / 'copia de seguridad Piemonte'
+        carpeta_copias.mkdir(parents=True)
+        archivo_existente = carpeta_copias / 'respaldo_anterior.zip'
+        archivo_existente.write_bytes(b'copia anterior')
+        (self.proyecto_temporal / 'manage.py').write_text('print("Piemonte")', encoding='utf-8')
+        ConfiguracionCopiasSeguridad.objects.create(
+            pk=1,
+            ruta_destino=str(self.directorio_copias),
+        )
+        base_temporal = Path(self.directorio_temporal.name) / 'base.jsonl'
+        base_temporal.write_text('{}', encoding='utf-8')
+
+        with patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID': 'proyecto-prueba',
+            'RAILWAY_VOLUME_MOUNT_PATH': str(volumen),
+        }):
+            archivos = _archivos_programa(base_temporal)
+
+        rutas = {ruta for ruta, _ in archivos}
+        self.assertIn('program/manage.py', rutas)
+        self.assertNotIn(
+            'program/volume/copia de seguridad Piemonte/respaldo_anterior.zip',
+            rutas,
+        )
+
+    def test_fusion_mysql_reintenta_un_deadlock_transitorio(self):
+        from django.db import OperationalError
+        from BD import copias_seguridad
+
+        with (
+            patch.object(connection, 'vendor', 'mysql'),
+            patch.object(
+                copias_seguridad,
+                '_mezclar_fixture_mysql_una_vez',
+                side_effect=[OperationalError(1213, 'Deadlock'), (2, 1)],
+            ) as fusion,
+            patch.object(copias_seguridad.time, 'sleep') as esperar,
+        ):
+            resultado = copias_seguridad._mezclar_fixture_mysql(Path('copia.jsonl'))
+
+        self.assertEqual(resultado, (2, 1))
+        self.assertEqual(fusion.call_count, 2)
+        esperar.assert_called_once_with(0.1)
+
+    def test_fusion_mysql_no_reintenta_errores_operacionales_distintos_a_deadlock(self):
+        from django.db import OperationalError
+        from BD import copias_seguridad
+
+        with (
+            patch.object(connection, 'vendor', 'mysql'),
+            patch.object(
+                copias_seguridad,
+                '_mezclar_fixture_mysql_una_vez',
+                side_effect=OperationalError(1205, 'Lock wait timeout'),
+            ) as fusion,
+            patch.object(copias_seguridad.time, 'sleep') as esperar,
+            self.assertRaises(OperationalError),
+        ):
+            copias_seguridad._mezclar_fixture_mysql(Path('copia.jsonl'))
+
+        fusion.assert_called_once()
+        esperar.assert_not_called()
 
     # Verifica el comportamiento de frecuencia debe ser positiva y maximo 365 y sus condiciones relevantes.
     def test_frecuencia_debe_ser_positiva_y_maximo_365(self):
@@ -2989,10 +3257,11 @@ class CopiasSeguridadTests(TransactionTestCase):
     def test_copia_de_informacion_segun_backend_y_actualiza_el_duplicado(self):
         from BD.copias_seguridad import crear_copia_seguridad
 
+        carpeta_elegida = Path(self.directorio_temporal.name) / 'destino elegido' / 'respaldos'
         ConfiguracionCopiasSeguridad.objects.create(
             pk=1,
             intervalo=1,
-            ruta_destino=str(self.directorio_copias),
+            ruta_destino=str(carpeta_elegida),
         )
 
         primera, creada_primera = crear_copia_seguridad(alcance='informacion', usuario=self.administrador)
@@ -3003,7 +3272,9 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertTrue(creada_segunda)
         self.assertEqual(primera.pk, segunda.pk)
         self.assertEqual(segunda.alcance, 'informacion')
-        self.assertFalse((self.directorio_copias / nombre_anterior).exists())
+        self.assertEqual(Path(segunda.ruta_archivo).parent, carpeta_elegida.resolve())
+        self.assertTrue(Path(segunda.ruta_archivo).is_file())
+        self.assertFalse((carpeta_elegida / nombre_anterior).exists())
         if connection.vendor == 'sqlite':
             self.assertTrue(segunda.archivo.endswith('.sqlite3'))
             with closing(sqlite3.connect(segunda.ruta_archivo)) as base:
@@ -3072,11 +3343,23 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertFalse(CopiaSeguridad.objects.filter(alcance='proyecto').exists())
         self.assertEqual(list(self.directorio_copias.iterdir()), [])
 
-    def test_retencion_conserva_las_cuatro_copias_mas_recientes_de_cada_alcance(self):
+    def test_retencion_conserva_dos_copias_de_programa_y_cuatro_de_informacion(self):
         from BD.copias_seguridad import _aplicar_retencion
 
         copias_por_alcance = {'informacion': [], 'proyecto': []}
+        limites = {'informacion': 4, 'proyecto': 2}
+        copias_sin_archivo = {}
+        archivos_sueltos = {
+            'informacion': self.directorio_copias / 'piemonte_informacion_sin_registro.jsonl',
+            'proyecto': self.directorio_copias / 'piemonte_backup_sin_registro.zip',
+        }
         hora = timezone.now()
+        self.directorio_copias.mkdir(parents=True, exist_ok=True)
+        archivo_ajeno = self.directorio_copias / 'conservar.txt'
+        archivo_ajeno.write_text('no es un respaldo de Piemonte', encoding='utf-8')
+        for ruta in archivos_sueltos.values():
+            ruta.write_bytes(b'respaldo sin registro')
+
         for alcance in copias_por_alcance:
             for indice in range(6):
                 nombre = f'{alcance}_{indice}.sqlite3'
@@ -3092,14 +3375,27 @@ class CopiasSeguridadTests(TransactionTestCase):
                     creado_en=hora + timedelta(seconds=indice),
                     tamano_bytes=ruta.stat().st_size,
                 ))
+            copias_sin_archivo[alcance] = CopiaSeguridad.objects.create(
+                archivo=f'{alcance}_archivo_ausente.sqlite3',
+                ruta_archivo=str(self.directorio_copias / f'{alcance}_archivo_ausente.sqlite3'),
+                sha256=f'{len(alcance):032x}{99:032x}',
+                tipo='manual',
+                alcance=alcance,
+                creado_en=hora - timedelta(seconds=1),
+                tamano_bytes=1,
+            )
 
         for alcance, copias_creadas in copias_por_alcance.items():
             _aplicar_retencion(alcance)
-            self.assertEqual(CopiaSeguridad.objects.filter(alcance=alcance).count(), 4)
-            for copia in copias_creadas[:2]:
+            cantidad_eliminada = len(copias_creadas) - limites[alcance]
+            self.assertEqual(CopiaSeguridad.objects.filter(alcance=alcance).count(), limites[alcance])
+            self.assertFalse(CopiaSeguridad.objects.filter(pk=copias_sin_archivo[alcance].pk).exists())
+            for copia in copias_creadas[:cantidad_eliminada]:
                 self.assertFalse(Path(copia.ruta_archivo).exists())
-            for copia in copias_creadas[2:]:
+            for copia in copias_creadas[cantidad_eliminada:]:
                 self.assertTrue(Path(copia.ruta_archivo).exists())
+            self.assertFalse(archivos_sueltos[alcance].exists())
+        self.assertTrue(archivo_ajeno.is_file())
 
     def test_mezcla_agrega_faltantes_y_no_reemplaza_registros_por_versiones_antiguas(self):
         from BD.copias_seguridad import _mezclar_bases_datos
@@ -3142,10 +3438,11 @@ class CopiasSeguridadTests(TransactionTestCase):
     def test_restaurar_informacion_fusiona_sin_perder_registros_actuales(self):
         from BD.copias_seguridad import restaurar_copia_informacion
 
+        carpeta_elegida = Path(self.directorio_temporal.name) / 'respaldo externo' / 'piemonte'
         ConfiguracionCopiasSeguridad.objects.create(
             pk=1,
             intervalo=1,
-            ruta_destino=str(self.directorio_copias),
+            ruta_destino=str(carpeta_elegida),
         )
         anterior = Novedad.objects.create(titulo='Conflicto anterior', nota='valor actual reciente')
         versionable = Novedad.objects.create(titulo='Conflicto versionable', nota='valor actual antiguo')
@@ -3181,7 +3478,7 @@ class CopiasSeguridadTests(TransactionTestCase):
             ruta_copia.read_bytes(),
             content_type='application/x-sqlite3',
         )
-        _, copia_importada, agregados, actualizados = restaurar_copia_informacion(
+        copia_previa, copia_importada, agregados, actualizados = restaurar_copia_informacion(
             archivo,
             self.administrador,
         )
@@ -3195,7 +3492,13 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertTrue(Novedad.objects.filter(titulo='Registro faltante').exists())
         self.assertGreaterEqual(agregados, 1)
         self.assertGreaterEqual(actualizados, 1)
+        self.assertTrue(CopiaSeguridad.objects.filter(archivo=copia_previa.archivo).exists())
+        self.assertTrue(CopiaSeguridad.objects.filter(archivo=copia_importada.archivo).exists())
+        self.assertEqual(Path(copia_previa.ruta_archivo).parent, carpeta_elegida.resolve())
+        self.assertTrue(Path(copia_previa.ruta_archivo).is_file())
+        self.assertEqual(Path(copia_importada.ruta_archivo).parent, carpeta_elegida.resolve())
         self.assertTrue(Path(copia_importada.ruta_archivo).is_file())
+        self.assertEqual(Path(copia_importada.ruta_archivo).read_bytes(), ruta_copia.read_bytes())
 
     @skipUnless(connection.vendor == 'sqlite', 'Esta prueba crea directamente una instantánea SQLite.')
     def test_subir_copia_identica_muestra_modal_y_detiene_la_fusion(self):
@@ -3350,12 +3653,14 @@ class CopiasSeguridadTests(TransactionTestCase):
 
     # Verifica el comportamiento de comando crea respaldo cuando se cumple la frecuencia y sus condiciones relevantes.
     def test_comando_crea_respaldo_cuando_se_cumple_la_frecuencia(self):
+        carpeta_elegida = Path(self.directorio_temporal.name) / 'destino automatico'
         configuracion = ConfiguracionCopiasSeguridad.objects.create(
             pk=1,
             intervalo=1,
             unidad_intervalo='minutos',
             automaticas_activas=True,
             proxima_automatica=timezone.now() - timedelta(seconds=1),
+            ruta_destino=str(carpeta_elegida),
         )
 
         call_command('revisar_copias_seguridad')
@@ -3365,8 +3670,45 @@ class CopiasSeguridadTests(TransactionTestCase):
         self.assertEqual(len(copias), 2)
         self.assertEqual({copia.alcance for copia in copias}, {'informacion', 'proyecto'})
         self.assertTrue(all(copia.tipo == 'automatica' for copia in copias))
+        self.assertTrue(all(Path(copia.ruta_archivo).parent == carpeta_elegida.resolve() for copia in copias))
+        self.assertTrue(all(Path(copia.ruta_archivo).is_file() for copia in copias))
         self.assertIsNotNone(configuracion.ultima_automatica)
         self.assertGreater(configuracion.proxima_automatica, timezone.now())
+
+    def test_disparador_automatico_exige_token_configurado_y_autorizacion(self):
+        with patch.dict(os.environ, {'PIEMONTE_BACKUP_CRON_TOKEN': ''}):
+            sin_configuracion = self.client.post(reverse('ejecutar_copias_automaticas'))
+
+        self.assertEqual(sin_configuracion.status_code, 503)
+
+        with patch.dict(os.environ, {'PIEMONTE_BACKUP_CRON_TOKEN': 'secreto-de-prueba'}):
+            sin_autorizacion = self.client.post(reverse('ejecutar_copias_automaticas'))
+            token_incorrecto = self.client.post(
+                reverse('ejecutar_copias_automaticas'),
+                HTTP_AUTHORIZATION='Bearer token-incorrecto',
+            )
+
+        self.assertEqual(sin_autorizacion.status_code, 401)
+        self.assertEqual(token_incorrecto.status_code, 401)
+
+    def test_disparador_automatico_rechaza_metodos_distintos_de_post(self):
+        respuesta = self.client.get(reverse('ejecutar_copias_automaticas'))
+
+        self.assertEqual(respuesta.status_code, 405)
+
+    def test_disparador_automatico_autorizado_consulta_si_hay_copias_pendientes(self):
+        with (
+            patch.dict(os.environ, {'PIEMONTE_BACKUP_CRON_TOKEN': 'secreto-de-prueba'}),
+            patch('BD.views.revisar_copia_automatica', return_value=(None, False)) as revisar,
+        ):
+            respuesta = self.client.post(
+                reverse('ejecutar_copias_automaticas'),
+                HTTP_AUTHORIZATION='Bearer secreto-de-prueba',
+            )
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json(), {'status': 'not_due'})
+        revisar.assert_called_once_with()
 
     # Verifica el comportamiento de usuario sin permisos no puede ver el modulo y sus condiciones relevantes.
     def test_usuario_sin_permisos_no_puede_ver_el_modulo(self):

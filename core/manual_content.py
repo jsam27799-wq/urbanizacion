@@ -437,7 +437,7 @@ _ADMIN_BACKUPS = _chapter(
     "Copias de seguridad y restauración",
     "Configura copias automáticas, crea respaldos manuales y administra restauraciones desde el panel de Administrador.",
     [
-        ("Programar copias", "Define intervalo, unidad, activación y carpeta de destino; selecciona Guardar cambios. La ejecución automática requiere el Programador de tareas de Windows configurado para ejecutar el comando que indica la pantalla."),
+        ("Programar copias", "Define intervalo, unidad, activación y carpeta de destino; selecciona Guardar cambios. En Windows, programa el comando indicado con el Programador de tareas. En Railway, monta un Volume persistente en el servicio web y configura un servicio Cron que invoque el endpoint protegido de copias."),
         ("Crear respaldo manual", "Usa Crear copia ahora para guardar un ZIP del proyecto completo, o Crear copia de información para respaldar solo la base de datos."),
         ("Subir o restaurar", "El ZIP del proyecto se valida y almacena, pero no reemplaza el programa en ejecución. La restauración de información fusiona datos y requiere confirmar la operación."),
         ("Revisar y administrar", "Consulta la lista de respaldos y sus fechas. Usa las acciones disponibles para descargar o eliminar el archivo correcto."),

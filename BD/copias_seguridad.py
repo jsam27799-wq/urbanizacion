@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 import zipfile
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
@@ -17,15 +18,19 @@ from django.conf import settings
 from django.core import serializers
 from django.core.management import call_command
 from django.core.serializers.base import DeserializationError
-from django.db import connection, IntegrityError, transaction
+from django.db import connection, IntegrityError, OperationalError, transaction
 from django.utils import timezone
 
 from .models import CopiaSeguridad, ConfiguracionCopiasSeguridad
 
-MAX_COPIAS_POR_ALCANCE = 4
+MAX_COPIAS_POR_ALCANCE = {
+    'proyecto': 2,
+    'informacion': 4,
+}
 MAX_TAMANO_COPIA_INFORMACION = 1024 * 1024 * 1024
 MAX_TAMANO_COPIA_PROYECTO = 2 * 1024 * 1024 * 1024
 MAX_TAMANO_EXTRAIDO_PROYECTO = 8 * 1024 * 1024 * 1024
+MAX_REINTENTOS_DEADLOCK_MYSQL = 3
 FORMATO_COPIA_MYSQL = 'piemonte-django-fixture'
 VERSION_COPIA_MYSQL = 1
 MODELOS_EXCLUIDOS_COPIA_MYSQL = (
@@ -49,6 +54,42 @@ class CopiaInformacionIdentica(ValueError):
     pass
 
 
+def es_despliegue_ferrocarril():
+    return any(os.environ.get(nombre, '').strip() for nombre in (
+        'RAILWAY_PROJECT_ID',
+        'RAILWAY_SERVICE_ID',
+        'RAILWAY_ENVIRONMENT',
+        'RAILWAY_PUBLIC_DOMAIN',
+    ))
+
+
+def directorio_volumen_ferrocarril():
+    ruta = os.environ.get('RAILWAY_VOLUME_MOUNT_PATH', '').strip()
+    return Path(ruta).expanduser().resolve() if ruta else None
+
+
+def _esta_dentro_de(ruta, directorio):
+    try:
+        Path(ruta).resolve().relative_to(Path(directorio).resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _preparar_directorio_copias():
+    volumen = directorio_volumen_ferrocarril()
+    if es_despliegue_ferrocarril() and volumen is None:
+        raise RuntimeError(
+            'Railway necesita un volumen persistente para guardar copias de seguridad.'
+        )
+
+    carpeta = directorio_copias()
+    if volumen and not _esta_dentro_de(carpeta, volumen):
+        raise RuntimeError('La carpeta de copias debe estar dentro del volumen persistente de Railway.')
+    carpeta.mkdir(parents=True, exist_ok=True)
+    return carpeta
+
+
 CAMPO_FECHA_VERSION = (
     'updated_at',
     'actualizado_en',
@@ -69,6 +110,14 @@ CAMPO_FECHA_VERSION = (
 def directorio_copias(configuracion=None):
     if configuracion is None:
         configuracion = ConfiguracionCopiasSeguridad.objects.filter(pk=1).first()
+    volumen = directorio_volumen_ferrocarril()
+    if volumen:
+        if configuracion and configuracion.ruta_destino.strip():
+            ruta = os.path.expandvars(os.path.expanduser(configuracion.ruta_destino.strip()))
+            ruta_configurada = Path(ruta).resolve()
+            if _esta_dentro_de(ruta_configurada, volumen):
+                return ruta_configurada
+        return volumen / 'copia de seguridad Piemonte'
     if configuracion and configuracion.ruta_destino.strip():
         ruta = os.path.expandvars(os.path.expanduser(configuracion.ruta_destino.strip()))
         return Path(ruta).resolve()
@@ -78,7 +127,11 @@ def directorio_copias(configuracion=None):
 # Realiza la tarea de ruta archivo copia y entrega el resultado al flujo que la invoca.
 def ruta_archivo_copia(copia):
     if copia.ruta_archivo:
-        return Path(copia.ruta_archivo).resolve()
+        ruta = Path(copia.ruta_archivo).resolve()
+        volumen = directorio_volumen_ferrocarril()
+        if volumen and not _esta_dentro_de(ruta, volumen):
+            return (volumen / 'copia de seguridad Piemonte' / copia.archivo).resolve()
+        return ruta
     carpeta_predeterminada = Path(settings.BASE_DIR).parent / 'copia de seguridad Piemonte'
     return (carpeta_predeterminada / copia.archivo).resolve()
 
@@ -290,8 +343,7 @@ def _identificador_sql(nombre):
 # Actualiza los respaldos iguales para conservar el archivo y la fecha más recientes.
 def _guardar_copia_informacion(ruta_origen, tipo, usuario, hora=None):
     hora = hora or timezone.now()
-    carpeta = directorio_copias()
-    carpeta.mkdir(parents=True, exist_ok=True)
+    carpeta = _preparar_directorio_copias()
     identificador = uuid4().hex
     extension = '.sqlite3' if Path(ruta_origen).suffix.lower() in ('.sqlite3', '.db') else '.jsonl'
     nombre_archivo = f'piemonte_informacion_{hora:%Y-%m-%d_%H-%M-%S}_{identificador[:8]}{extension}'
@@ -518,8 +570,7 @@ def _validar_copia_proyecto(ruta_zip):
 
 # Guarda un ZIP completo subido, actualizando el duplicado más antiguo del mismo contenido.
 def subir_copia_proyecto(archivo_subido, usuario=None):
-    carpeta = directorio_copias()
-    carpeta.mkdir(parents=True, exist_ok=True)
+    carpeta = _preparar_directorio_copias()
     descriptor, ruta_temporal = tempfile.mkstemp(prefix='.piemonte_subida_proyecto_', suffix='.zip', dir=carpeta)
     os.close(descriptor)
     ruta_temporal = Path(ruta_temporal)
@@ -586,9 +637,19 @@ def subir_copia_proyecto(archivo_subido, usuario=None):
         ruta_temporal_destino.unlink(missing_ok=True)
 
 
-# Elimina los respaldos más antiguos de un alcance cuando se supera el límite configurado.
+# Conserva el límite por alcance y limpia respaldos generados que quedaron sin registro.
 def _aplicar_retencion(alcance):
-    sobrantes = CopiaSeguridad.objects.filter(alcance=alcance).order_by('-creado_en', '-pk')[MAX_COPIAS_POR_ALCANCE:]
+    limite = MAX_COPIAS_POR_ALCANCE.get(alcance)
+    if limite is None:
+        raise ValueError('El alcance de copia solicitado no es válido.')
+    for copia in CopiaSeguridad.objects.filter(alcance=alcance):
+        ruta = ruta_archivo_copia(copia)
+        if ruta.name != copia.archivo:
+            raise RuntimeError('La ruta de una copia de seguridad no coincide con su nombre de archivo.')
+        if not ruta.is_file():
+            copia.delete()
+
+    sobrantes = CopiaSeguridad.objects.filter(alcance=alcance).order_by('-creado_en', '-pk')[limite:]
     for copia in sobrantes:
         ruta = ruta_archivo_copia(copia)
         if ruta.name != copia.archivo:
@@ -597,13 +658,35 @@ def _aplicar_retencion(alcance):
             ruta.unlink()
         copia.delete()
 
+    rutas_registradas = set()
+    for copia in CopiaSeguridad.objects.filter(alcance=alcance):
+        ruta = ruta_archivo_copia(copia)
+        if ruta.name != copia.archivo:
+            raise RuntimeError('La ruta de una copia de seguridad no coincide con su nombre de archivo.')
+        if ruta.is_file():
+            rutas_registradas.add(ruta.resolve())
+
+    carpeta = directorio_copias().resolve()
+    if alcance == 'informacion':
+        archivos_generados = (
+            archivo
+            for patron in ('piemonte_informacion_*.sqlite3', 'piemonte_informacion_*.jsonl')
+            for archivo in carpeta.glob(patron)
+        )
+    else:
+        archivos_generados = carpeta.glob('piemonte_backup_*.zip')
+    for archivo in archivos_generados:
+        if archivo.is_symlink() or archivo.resolve() in rutas_registradas:
+            continue
+        if archivo.is_file():
+            archivo.unlink()
+
 
 # Crea una copia de solo información usando el formato nativo de cada motor admitido.
 def _crear_copia_informacion(tipo, usuario):
     if connection.vendor not in ('sqlite', 'mysql'):
         raise RuntimeError('Las copias integradas solo admiten bases de datos SQLite o MySQL.')
-    carpeta = directorio_copias()
-    carpeta.mkdir(parents=True, exist_ok=True)
+    carpeta = _preparar_directorio_copias()
     extension = '.sqlite3' if connection.vendor == 'sqlite' else '.jsonl'
     descriptor, ruta_temporal = tempfile.mkstemp(
         prefix='.piemonte_datos_',
@@ -822,7 +905,7 @@ def _iterar_fixture_mysql(ruta):
 
 
 # Fusiona el fixture MySQL, agrega claves faltantes y solo actualiza conflictos con fecha más reciente.
-def _mezclar_fixture_mysql(ruta_copia):
+def _mezclar_fixture_mysql_una_vez(ruta_copia):
     tablas_omitidas = TABLAS_ADMINISTRACION_COPIAS | {
         'django_content_type',
         'auth_permission',
@@ -863,6 +946,30 @@ def _mezclar_fixture_mysql(ruta_copia):
     return agregados, actualizados
 
 
+def _es_deadlock_mysql(error):
+    excepcion = error
+    while excepcion is not None:
+        argumentos = getattr(excepcion, 'args', ())
+        if argumentos and argumentos[0] == 1213:
+            return True
+        excepcion = getattr(excepcion, '__cause__', None) or getattr(excepcion, '__context__', None)
+    return False
+
+
+def _mezclar_fixture_mysql(ruta_copia):
+    for intento in range(MAX_REINTENTOS_DEADLOCK_MYSQL):
+        try:
+            return _mezclar_fixture_mysql_una_vez(ruta_copia)
+        except OperationalError as error:
+            if (
+                connection.vendor != 'mysql'
+                or not _es_deadlock_mysql(error)
+                or intento == MAX_REINTENTOS_DEADLOCK_MYSQL - 1
+            ):
+                raise
+            time.sleep(0.1 * (2 ** intento))
+
+
 # Importa una copia de información sin hacer retroceder registros actuales cuando no hay fechas comparables.
 def restaurar_copia_informacion(archivo_subido, usuario=None):
     if connection.vendor not in ('sqlite', 'mysql'):
@@ -881,8 +988,7 @@ def restaurar_copia_informacion(archivo_subido, usuario=None):
         ruta_db = ruta_db.resolve()
         ruta_db.parent.mkdir(parents=True, exist_ok=True)
 
-    carpeta = directorio_copias()
-    carpeta.mkdir(parents=True, exist_ok=True)
+    carpeta = _preparar_directorio_copias()
     extension = '.sqlite3' if connection.vendor == 'sqlite' else '.jsonl'
     descriptor_subida, ruta_subida = tempfile.mkstemp(
         prefix='.piemonte_subida_',
@@ -930,6 +1036,19 @@ def restaurar_copia_informacion(archivo_subido, usuario=None):
                 connection.ensure_connection()
                 base_restaurada.backup(connection.connection)
                 connection.connection.commit()
+            for copia in (copia_previa, copia_importada):
+                CopiaSeguridad.objects.update_or_create(
+                    archivo=copia.archivo,
+                    defaults={
+                        'ruta_archivo': copia.ruta_archivo,
+                        'sha256': copia.sha256,
+                        'tipo': copia.tipo,
+                        'alcance': copia.alcance,
+                        'creado_en': copia.creado_en,
+                        'tamano_bytes': copia.tamano_bytes,
+                        'creado_por_id': copia.creado_por_id,
+                    },
+                )
         else:
             _exportar_fixture_mysql(ruta_actual_temporal)
             if _hash_archivos([('piemonte_mysql.jsonl', ruta_actual_temporal)]) == _hash_archivos(
@@ -952,6 +1071,7 @@ def restaurar_copia_informacion(archivo_subido, usuario=None):
 # Realiza la tarea de archivos programa y entrega el resultado al flujo que la invoca.
 def _archivos_programa(ruta_db_temporal):
     base_proyecto = Path(settings.BASE_DIR)
+    carpeta_copias = directorio_copias().resolve()
     archivos = []
     if connection.vendor == 'mysql':
         ruta_db_relativa = Path('database/piemonte_mysql.jsonl')
@@ -989,6 +1109,8 @@ def _archivos_programa(ruta_db_temporal):
         if not ruta.is_file():
             continue
         ruta_resuelta = ruta.resolve()
+        if _esta_dentro_de(ruta_resuelta, carpeta_copias):
+            continue
         if any(ruta_resuelta == ruta_db_extra for ruta_db_extra in archivos_db):
             continue
         ruta_relativa = ruta.relative_to(base_proyecto).as_posix()
@@ -1009,8 +1131,7 @@ def crear_copia_seguridad(tipo='manual', usuario=None, alcance='proyecto'):
     if alcance == 'informacion':
         return _crear_copia_informacion(tipo, usuario)
 
-    carpeta = directorio_copias()
-    carpeta.mkdir(parents=True, exist_ok=True)
+    carpeta = _preparar_directorio_copias()
     identificador = uuid4().hex
     extension_db = '.sqlite3' if connection.vendor == 'sqlite' else '.jsonl'
     descriptor_db, ruta_db_temporal = tempfile.mkstemp(

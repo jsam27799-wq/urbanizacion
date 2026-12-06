@@ -1,5 +1,6 @@
 # Módulo: Calcula vencimientos, mora y saldos pendientes asociados a las casas.
 from calendar import monthrange
+from copy import copy
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -8,6 +9,9 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .models import Casa, ConfiguracionCartera
+
+
+MAX_PRUEBA_MORA_MINUTOS = 30
 
 
 # Calcula el interés sobre la deuda acumulada neta antes de sumar la administración del nuevo período.
@@ -55,6 +59,18 @@ def aplicar_mora_vencida(hoy=None, ahora=None):
             pk=1,
             defaults={'porcentaje_mora': Decimal('2.00'), 'dia_vencimiento': 30},
         )
+        if configuracion.frecuencia_mora == 'minuto':
+            inicio_prueba = configuracion.prueba_mora_iniciada
+            prueba_vencida = (
+                inicio_prueba is None
+                or ahora >= inicio_prueba + timedelta(minutes=MAX_PRUEBA_MORA_MINUTOS)
+            )
+            if not prueba_vencida:
+                return 0
+            configuracion.frecuencia_mora = 'mensual'
+            configuracion.prueba_mora_iniciada = None
+            configuracion.save(update_fields=('frecuencia_mora', 'prueba_mora_iniciada'))
+
         vencimiento_actual = _fecha_vencimiento(hoy.year, hoy.month, configuracion.dia_vencimiento)
         if hoy <= vencimiento_actual:
             year, month = hoy.year, hoy.month - 1
@@ -98,6 +114,34 @@ def aplicar_mora_vencida(hoy=None, ahora=None):
                 vencimiento = _siguiente_vencimiento(vencimiento, configuracion.dia_vencimiento)
             casa.save(update_fields=('cartera', 'saldo_mora', 'ultima_mora_aplicada'))
     return casas_actualizadas
+
+
+# Calcula saldos temporales para mostrar la prueba sin guardar cambios en las casas.
+def saldos_simulados_por_casa(casas, configuracion, ahora=None):
+    inicio_prueba = configuracion.prueba_mora_iniciada
+    if configuracion.frecuencia_mora != 'minuto' or inicio_prueba is None:
+        return saldos_actuales_por_casa(casas)
+
+    ahora = ahora or timezone.now()
+    minutos = max(
+        0,
+        min(
+            int((ahora - inicio_prueba).total_seconds() // 60),
+            MAX_PRUEBA_MORA_MINUTOS,
+        ),
+    )
+    saldos = {}
+    for casa in casas:
+        simulacion = copy(casa)
+        for _ in range(minutos):
+            _aplicar_cargo_periodico(simulacion, configuracion)
+        saldos[simulacion.pk] = max(
+            max(simulacion.cartera, 0)
+            + max(simulacion.saldo_mora, 0)
+            - max(simulacion.saldo_favor, 0),
+            0,
+        )
+    return saldos
 
 
 # Calcula para cada casa la deuda positiva agregando cartera y mora acumulada.
